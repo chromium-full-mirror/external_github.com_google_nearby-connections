@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -49,6 +50,8 @@
 #include "internal/platform/implementation/windows/socket_address.h"
 #include "internal/platform/implementation/windows/string_utils.h"
 #include "internal/platform/implementation/windows/utils.h"
+#include "internal/platform/implementation/windows/wifi_lan_mdns.h"
+#include "internal/platform/implementation/windows/wifi_lan_mdns_async.h"
 #include "internal/platform/logging.h"
 #include "internal/platform/nsd_service_info.h"
 #include "winrt/Windows.Devices.Enumeration.h"  // IWYU pragma: keep
@@ -170,7 +173,23 @@ bool TestConnection(const SocketAddress& address, absl::Duration timeout) {
   return true;
 }
 
+absl_nonnull std::unique_ptr<WifiLanMdnsInterface> CreateWifiLanMdns(
+    bool use_async_mdns) {
+  if (use_async_mdns) {
+    return std::make_unique<WifiLanMdnsAsync>();
+  }
+  return std::make_unique<WifiLanMdns>();
+}
+
 }  // namespace
+
+// TODO(b/581502218): Remove kUseAsyncWifiLanMdns and legacy WifiLanMdns once
+// rollout completes.
+WifiLanMedium::WifiLanMedium()
+    : is_using_async_mdns_(NearbyFlags::GetInstance().GetBoolFlag(
+          platform::config_package_nearby::nearby_platform_feature::
+              kUseAsyncWifiLanMdns)),
+      wifi_lan_mdns_(CreateWifiLanMdns(is_using_async_mdns_)) {}
 
 bool WifiLanMedium::IsNetworkConnected() const {
   // connection_profile will be null when there's no network adapter or
@@ -207,7 +226,7 @@ bool WifiLanMedium::StartAdvertising(const NsdServiceInfo& nsd_service_info) {
     medium_status_ |= kMediumStatusAdvertising;
     return true;
   }
-  if (wifi_lan_mdns_.StartMdnsService(
+  if (wifi_lan_mdns_->StartMdnsService(
           service_name_, nsd_service_info.GetServiceType(),
           nsd_service_info.GetPort(), nsd_service_info.GetTxtRecords())) {
     LOG(INFO) << "started mDNS advertising for: " << service_name_
@@ -230,7 +249,7 @@ bool WifiLanMedium::StopAdvertising(const NsdServiceInfo& nsd_service_info) {
   // The service may be running under WinRT when the flag is enabled.
   dnssd_service_instance_ = nullptr;
 
-  bool result = wifi_lan_mdns_.StopMdnsService();
+  bool result = wifi_lan_mdns_->StopMdnsService();
 
   // Note: Do not clear the service_name_ when stopping advertising.
   // It's needed for discovery to filter out our own mDNS records.
